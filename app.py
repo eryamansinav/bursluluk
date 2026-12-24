@@ -119,7 +119,6 @@ class PGConnWrapper:
 
     def execute(self, sql, params=()):
         q = sql.replace("?", "%s")
-        # PostgreSQL'de INSERT ... RETURNING id ile lastrowid al
         is_insert = q.strip().upper().startswith("INSERT")
         cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         if is_insert and "RETURNING" not in q.upper() and ("seans(" in q or "ogrenci(" in q):
@@ -159,6 +158,76 @@ ESKI_YIL = "2025-2026"          # yıl bilgisi olmayan eski kayıtlar bu yıla a
 YIL_KALIBI = re.compile(r"^\d{4}-\d{4}$")
 
 
+def sqliteden_pge_aktar(pg_conn):
+    """analiz.db içindeki eski verileri PostgreSQL'e yalnızca bir kez aktarır."""
+    if not os.path.exists(DB_YOLU):
+        return
+    cur = pg_conn.cursor()
+    cur.execute("SELECT 1 FROM ayar WHERE anahtar='sqlite_aktarim_tamam'")
+    if cur.fetchone():
+        return
+
+    cur.execute("SELECT COUNT(*) FROM seans")
+    if cur.fetchone()[0] > 0:
+        # Zaten PostgreSQL'de veri varsa üzerine yazma
+        cur.execute("INSERT INTO ayar(anahtar, deger) VALUES('sqlite_aktarim_tamam', '1') ON CONFLICT (anahtar) DO NOTHING")
+        return
+
+    sc = sqlite3.connect(DB_YOLU)
+    sc.row_factory = sqlite3.Row
+    try:
+        # 1. seans
+        seans_kolonlar = [r[1] for r in sc.execute("PRAGMA table_info(seans)")]
+        for r in sc.execute("SELECT * FROM seans"):
+            yil = (r["yil"] if "yil" in seans_kolonlar and r["yil"] else ESKI_YIL)
+            cur.execute(
+                "INSERT INTO seans(id, saat, yil) VALUES(%s, %s, %s) ON CONFLICT (id) DO NOTHING",
+                (r["id"], r["saat"], yil)
+            )
+        # 2. seans_kademe
+        for r in sc.execute("SELECT * FROM seans_kademe"):
+            cur.execute(
+                "INSERT INTO seans_kademe(seans_id, kademe, basvuru, katilim) VALUES(%s, %s, %s, %s) ON CONFLICT (seans_id, kademe) DO NOTHING",
+                (r["seans_id"], r["kademe"], r["basvuru"], r["katilim"])
+            )
+        # 3. seans_disi
+        for r in sc.execute("SELECT * FROM seans_disi"):
+            cur.execute(
+                "INSERT INTO seans_disi(id, seans_id, kademe, sayi) VALUES(%s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+                (r["id"], r["seans_id"], r["kademe"], r["sayi"])
+            )
+        # 4. derslik
+        for r in sc.execute("SELECT * FROM derslik"):
+            cur.execute(
+                "INSERT INTO derslik(id, seans_id, kademe, ad, ogrenci, acildi) VALUES(%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+                (r["id"], r["seans_id"], r["kademe"], r["ad"], r["ogrenci"], r["acildi"])
+            )
+        # 5. derslik_ozet
+        tablolar = [r[0] for r in sc.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        if "derslik_ozet" in tablolar:
+            for r in sc.execute("SELECT * FROM derslik_ozet"):
+                cur.execute(
+                    """INSERT INTO derslik_ozet(seans_id, kademe, acilan, acilmayan, ogrenci, acilan_adlar, kapali_adlar)
+                       VALUES(%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (seans_id, kademe) DO NOTHING""",
+                    (r["seans_id"], r["kademe"], r["acilan"], r["acilmayan"], r["ogrenci"], r["acilan_adlar"], r["kapali_adlar"])
+                )
+        # 6. ogrenci
+        for r in sc.execute("SELECT * FROM ogrenci"):
+            cur.execute(
+                """INSERT INTO ogrenci(id, seans_id, kademe, sinif, ad_soyad, tc, telefon, seans_disi)
+                   VALUES(%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING""",
+                (r["id"], r["seans_id"], r["kademe"], r["sinif"], r["ad_soyad"], r["tc"], r["telefon"], r["seans_disi"])
+            )
+
+        # PostgreSQL ID sayaçlarını güncelle (yeni kayıtlarda çakışma olmasın)
+        for tablo in ("seans", "seans_disi", "derslik", "ogrenci"):
+            cur.execute(f"SELECT setval(pg_get_serial_sequence('{tablo}', 'id'), COALESCE((SELECT MAX(id) FROM {tablo}), 1), true)")
+
+        cur.execute("INSERT INTO ayar(anahtar, deger) VALUES('sqlite_aktarim_tamam', '1') ON CONFLICT (anahtar) DO NOTHING")
+    finally:
+        sc.close()
+
+
 def sema_olustur():
     if PG_KULLAN:
         conn = psycopg2.connect(DATABASE_URL)
@@ -166,6 +235,7 @@ def sema_olustur():
         for komut in SEMA_PG:
             cur.execute(komut)
         cur.execute("UPDATE seans SET yil=%s WHERE yil=''", (ESKI_YIL,))
+        sqliteden_pge_aktar(conn)
         conn.commit()
         cur.close()
         conn.close()
