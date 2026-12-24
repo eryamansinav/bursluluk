@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Bursluluk Değerlendirme Raporu – Sınav Koleji Eryaman  (localhost)
+Bursluluk Değerlendirme Raporu – Sınav Koleji Eryaman  (localhost + Render PostgreSQL)
 
 Çalıştırma:  pip install -r requirements.txt
              python app.py          ->  http://localhost:5000
-Veriler aynı klasördeki analiz.db (SQLite) dosyasında saklanır.
+Render'da DATABASE_URL ortam değişkeni varsa PostgreSQL, yoksa analiz.db (SQLite) kullanır.
 """
 import io
 import os
@@ -18,11 +18,20 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB_YOLU = os.path.join(BASE, "analiz.db")
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
+PG_KULLAN = bool(DATABASE_URL)
+if PG_KULLAN:
+    import psycopg2
+    import psycopg2.extras
+
 KADEMELER = list(range(4, 12))          # 4.-11. sınıflar
 
 app = Flask(__name__)
 
-SEMA = """
+SEMA_SQLITE = """
 CREATE TABLE IF NOT EXISTS ayar(anahtar TEXT PRIMARY KEY, deger TEXT);
 CREATE TABLE IF NOT EXISTS seans(
     id INTEGER PRIMARY KEY AUTOINCREMENT, saat TEXT NOT NULL,
@@ -55,12 +64,87 @@ CREATE TABLE IF NOT EXISTS derslik_ozet(
 CREATE INDEX IF NOT EXISTS ix_ogrenci ON ogrenci(seans_id, kademe);
 """
 
+SEMA_PG = [
+    "CREATE TABLE IF NOT EXISTS ayar(anahtar TEXT PRIMARY KEY, deger TEXT)",
+    """CREATE TABLE IF NOT EXISTS seans(
+        id SERIAL PRIMARY KEY, saat TEXT NOT NULL,
+        yil TEXT NOT NULL DEFAULT '')""",
+    """CREATE TABLE IF NOT EXISTS seans_kademe(
+        seans_id INTEGER NOT NULL REFERENCES seans(id) ON DELETE CASCADE,
+        kademe INTEGER NOT NULL, basvuru INTEGER NOT NULL DEFAULT 0,
+        katilim INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(seans_id, kademe))""",
+    """CREATE TABLE IF NOT EXISTS seans_disi(
+        id SERIAL PRIMARY KEY,
+        seans_id INTEGER NOT NULL REFERENCES seans(id) ON DELETE CASCADE,
+        kademe INTEGER NOT NULL, sayi INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS derslik(
+        id SERIAL PRIMARY KEY,
+        seans_id INTEGER NOT NULL REFERENCES seans(id) ON DELETE CASCADE,
+        kademe INTEGER NOT NULL, ad TEXT NOT NULL DEFAULT '',
+        ogrenci INTEGER NOT NULL DEFAULT 0, acildi INTEGER NOT NULL DEFAULT 1)""",
+    """CREATE TABLE IF NOT EXISTS ogrenci(
+        id SERIAL PRIMARY KEY,
+        seans_id INTEGER NOT NULL REFERENCES seans(id) ON DELETE CASCADE,
+        kademe INTEGER NOT NULL, sinif TEXT DEFAULT '', ad_soyad TEXT NOT NULL,
+        tc TEXT DEFAULT '', telefon TEXT DEFAULT '', seans_disi INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS derslik_ozet(
+        seans_id INTEGER NOT NULL REFERENCES seans(id) ON DELETE CASCADE,
+        kademe INTEGER NOT NULL,
+        acilan INTEGER NOT NULL DEFAULT 0, acilmayan INTEGER NOT NULL DEFAULT 0,
+        ogrenci INTEGER NOT NULL DEFAULT 0,
+        acilan_adlar TEXT NOT NULL DEFAULT '', kapali_adlar TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(seans_id, kademe))""",
+    "CREATE INDEX IF NOT EXISTS ix_ogrenci ON ogrenci(seans_id, kademe)",
+]
+
+
+class PGCursorWrapper:
+    def __init__(self, cur, lastrowid=None):
+        self._cur = cur
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    def __iter__(self):
+        return iter(self._cur)
+
+
+class PGConnWrapper:
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql, params=()):
+        q = sql.replace("?", "%s")
+        # PostgreSQL'de INSERT ... RETURNING id ile lastrowid al
+        is_insert = q.strip().upper().startswith("INSERT")
+        cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        if is_insert and "RETURNING" not in q.upper() and ("seans(" in q or "ogrenci(" in q):
+            cur.execute(q + " RETURNING id", params)
+            row = cur.fetchone()
+            return PGCursorWrapper(cur, lastrowid=row["id"] if row else None)
+        cur.execute(q, params)
+        return PGCursorWrapper(cur)
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        self._conn.close()
+
 
 def db():
     if "db" not in g:
-        g.db = sqlite3.connect(DB_YOLU)
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
+        if PG_KULLAN:
+            conn = psycopg2.connect(DATABASE_URL)
+            g.db = PGConnWrapper(conn)
+        else:
+            g.db = sqlite3.connect(DB_YOLU)
+            g.db.row_factory = sqlite3.Row
+            g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
 
 
@@ -76,22 +160,31 @@ YIL_KALIBI = re.compile(r"^\d{4}-\d{4}$")
 
 
 def sema_olustur():
-    c = sqlite3.connect(DB_YOLU)
-    c.executescript(SEMA)
-    if "yil" not in [r[1] for r in c.execute("PRAGMA table_info(seans)")]:
-        c.execute("ALTER TABLE seans ADD COLUMN yil TEXT NOT NULL DEFAULT ''")
-    c.execute("UPDATE seans SET yil=? WHERE yil=''", (ESKI_YIL,))
-    # eski tek tek sınıf kayıtlarını (derslik) kademe özetine bir kez dönüştür
-    if not c.execute("SELECT 1 FROM ayar WHERE anahtar='derslik_gecis'").fetchone():
-        c.execute("""INSERT OR IGNORE INTO derslik_ozet
-            SELECT seans_id, kademe, SUM(acildi), SUM(1-acildi),
-                   SUM(CASE WHEN acildi=1 THEN ogrenci ELSE 0 END),
-                   COALESCE(group_concat(CASE WHEN acildi=1 THEN ad END, ', '), ''),
-                   COALESCE(group_concat(CASE WHEN acildi=0 THEN ad END, ', '), '')
-            FROM derslik GROUP BY seans_id, kademe""")
-        c.execute("INSERT OR REPLACE INTO ayar VALUES('derslik_gecis','1')")
-    c.commit()
-    c.close()
+    if PG_KULLAN:
+        conn = psycopg2.connect(DATABASE_URL)
+        cur = conn.cursor()
+        for komut in SEMA_PG:
+            cur.execute(komut)
+        cur.execute("UPDATE seans SET yil=%s WHERE yil=''", (ESKI_YIL,))
+        conn.commit()
+        cur.close()
+        conn.close()
+    else:
+        c = sqlite3.connect(DB_YOLU)
+        c.executescript(SEMA_SQLITE)
+        if "yil" not in [r[1] for r in c.execute("PRAGMA table_info(seans)")]:
+            c.execute("ALTER TABLE seans ADD COLUMN yil TEXT NOT NULL DEFAULT ''")
+        c.execute("UPDATE seans SET yil=? WHERE yil=''", (ESKI_YIL,))
+        if not c.execute("SELECT 1 FROM ayar WHERE anahtar='derslik_gecis'").fetchone():
+            c.execute("""INSERT OR IGNORE INTO derslik_ozet
+                SELECT seans_id, kademe, SUM(acildi), SUM(1-acildi),
+                       SUM(CASE WHEN acildi=1 THEN ogrenci ELSE 0 END),
+                       COALESCE(group_concat(CASE WHEN acildi=1 THEN ad END, ', '), ''),
+                       COALESCE(group_concat(CASE WHEN acildi=0 THEN ad END, ', '), '')
+                FROM derslik GROUP BY seans_id, kademe""")
+            c.execute("INSERT OR REPLACE INTO ayar VALUES('derslik_gecis','1')")
+        c.commit()
+        c.close()
 
 
 def yil_al(x):
@@ -116,13 +209,15 @@ def saat_sirasi(s):
 def seans_getir(d, s):
     sid = s["id"]
     q = lambda sql, *a: [dict(r) for r in d.execute(sql, a)]
+    ogrenci_sayisi = list(d.execute("SELECT COUNT(*) AS c FROM ogrenci WHERE seans_id=? AND seans_disi=0", (sid,)).fetchone().values())[0] if PG_KULLAN else d.execute("SELECT COUNT(*) FROM ogrenci WHERE seans_id=? AND seans_disi=0", (sid,)).fetchone()[0]
+    disi_ogrenci_sayisi = list(d.execute("SELECT COUNT(*) AS c FROM ogrenci WHERE seans_id=? AND seans_disi=1", (sid,)).fetchone().values())[0] if PG_KULLAN else d.execute("SELECT COUNT(*) FROM ogrenci WHERE seans_id=? AND seans_disi=1", (sid,)).fetchone()[0]
     return {
         "id": sid, "saat": s["saat"], "yil": s["yil"],
         "kademeler": q("SELECT kademe,basvuru,katilim FROM seans_kademe WHERE seans_id=? ORDER BY kademe", sid),
         "seans_disi": q("SELECT kademe,sayi FROM seans_disi WHERE seans_id=? ORDER BY id", sid),
         "derslikler": q("SELECT kademe,acilan,acilmayan,ogrenci,acilan_adlar,kapali_adlar FROM derslik_ozet WHERE seans_id=? ORDER BY kademe", sid),
-        "ogrenci_sayisi": d.execute("SELECT COUNT(*) FROM ogrenci WHERE seans_id=? AND seans_disi=0", (sid,)).fetchone()[0],
-        "disi_ogrenci_sayisi": d.execute("SELECT COUNT(*) FROM ogrenci WHERE seans_id=? AND seans_disi=1", (sid,)).fetchone()[0],
+        "ogrenci_sayisi": ogrenci_sayisi,
+        "disi_ogrenci_sayisi": disi_ogrenci_sayisi,
     }
 
 
@@ -141,7 +236,7 @@ def seans_kaydet(d, sid, v):
         kd = sayi(k.get("kademe"))
         if kd in KADEMELER and kd not in goruldu:
             goruldu.add(kd)
-            d.execute("INSERT INTO seans_kademe VALUES(?,?,?,?)",
+            d.execute("INSERT INTO seans_kademe(seans_id,kademe,basvuru,katilim) VALUES(?,?,?,?)",
                       (sid, kd, sayi(k.get("basvuru")), sayi(k.get("katilim"))))
     for k in v.get("seans_disi", []):
         if sayi(k.get("kademe")) in KADEMELER:
@@ -152,7 +247,7 @@ def seans_kaydet(d, sid, v):
         kd = sayi(k.get("kademe"))
         if kd in KADEMELER and kd not in goruldu:
             goruldu.add(kd)
-            d.execute("INSERT INTO derslik_ozet VALUES(?,?,?,?,?,?,?)",
+            d.execute("INSERT INTO derslik_ozet(seans_id,kademe,acilan,acilmayan,ogrenci,acilan_adlar,kapali_adlar) VALUES(?,?,?,?,?,?,?)",
                       (sid, kd, sayi(k.get("acilan")), sayi(k.get("acilmayan")), sayi(k.get("ogrenci")),
                        (k.get("acilan_adlar") or "").strip(), (k.get("kapali_adlar") or "").strip()))
 
