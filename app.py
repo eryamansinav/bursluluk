@@ -7,12 +7,13 @@ Bursluluk Değerlendirme Raporu – Sınav Koleji Eryaman  (localhost + Render P
              python app.py          ->  http://localhost:5000
 Render'da DATABASE_URL ortam değişkeni varsa PostgreSQL, yoksa analiz.db (SQLite) kullanır.
 """
+from functools import wraps
 import io
 import os
 import re
 import sqlite3
 
-from flask import Flask, g, jsonify, render_template, request, send_file
+from flask import Flask, g, jsonify, render_template, request, send_file, session
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
@@ -30,6 +31,22 @@ if PG_KULLAN:
 KADEMELER = list(range(4, 12))          # 4.-11. sınıflar
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "eryaman-sinav-bursluluk-gizli-anahtar-2026")
+
+# Yönetici bilgileri (İsterseniz Render ortam değişkenleriyle de ezebilirsiniz)
+ADMIN_KULLANICI = os.environ.get("ADMIN_KULLANICI", "eryamansınav")
+ADMIN_SIFRE = os.environ.get("ADMIN_SIFRE", "eryaman123")
+
+
+def admin_gerekli(fn):
+    """Yalnızca yönetici girişi yapmış kullanıcıların veri değiştirmesine izin verir."""
+    @wraps(fn)
+    def sarici(*args, **kwargs):
+        if not session.get("admin"):
+            return jsonify(hata="Bu işlem için yönetici girişi gereklidir."), 401
+        return fn(*args, **kwargs)
+    return sarici
+
 
 SEMA_SQLITE = """
 CREATE TABLE IF NOT EXISTS ayar(anahtar TEXT PRIMARY KEY, deger TEXT);
@@ -169,14 +186,12 @@ def sqliteden_pge_aktar(pg_conn):
 
     cur.execute("SELECT COUNT(*) FROM seans")
     if cur.fetchone()[0] > 0:
-        # Zaten PostgreSQL'de veri varsa üzerine yazma
         cur.execute("INSERT INTO ayar(anahtar, deger) VALUES('sqlite_aktarim_tamam', '1') ON CONFLICT (anahtar) DO NOTHING")
         return
 
     sc = sqlite3.connect(DB_YOLU)
     sc.row_factory = sqlite3.Row
     try:
-        # 1. seans
         seans_kolonlar = [r[1] for r in sc.execute("PRAGMA table_info(seans)")]
         for r in sc.execute("SELECT * FROM seans"):
             yil = (r["yil"] if "yil" in seans_kolonlar and r["yil"] else ESKI_YIL)
@@ -184,25 +199,21 @@ def sqliteden_pge_aktar(pg_conn):
                 "INSERT INTO seans(id, saat, yil) VALUES(%s, %s, %s) ON CONFLICT (id) DO NOTHING",
                 (r["id"], r["saat"], yil)
             )
-        # 2. seans_kademe
         for r in sc.execute("SELECT * FROM seans_kademe"):
             cur.execute(
                 "INSERT INTO seans_kademe(seans_id, kademe, basvuru, katilim) VALUES(%s, %s, %s, %s) ON CONFLICT (seans_id, kademe) DO NOTHING",
                 (r["seans_id"], r["kademe"], r["basvuru"], r["katilim"])
             )
-        # 3. seans_disi
         for r in sc.execute("SELECT * FROM seans_disi"):
             cur.execute(
                 "INSERT INTO seans_disi(id, seans_id, kademe, sayi) VALUES(%s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
                 (r["id"], r["seans_id"], r["kademe"], r["sayi"])
             )
-        # 4. derslik
         for r in sc.execute("SELECT * FROM derslik"):
             cur.execute(
                 "INSERT INTO derslik(id, seans_id, kademe, ad, ogrenci, acildi) VALUES(%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
                 (r["id"], r["seans_id"], r["kademe"], r["ad"], r["ogrenci"], r["acildi"])
             )
-        # 5. derslik_ozet
         tablolar = [r[0] for r in sc.execute("SELECT name FROM sqlite_master WHERE type='table'")]
         if "derslik_ozet" in tablolar:
             for r in sc.execute("SELECT * FROM derslik_ozet"):
@@ -211,7 +222,6 @@ def sqliteden_pge_aktar(pg_conn):
                        VALUES(%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (seans_id, kademe) DO NOTHING""",
                     (r["seans_id"], r["kademe"], r["acilan"], r["acilmayan"], r["ogrenci"], r["acilan_adlar"], r["kapali_adlar"])
                 )
-        # 6. ogrenci
         for r in sc.execute("SELECT * FROM ogrenci"):
             cur.execute(
                 """INSERT INTO ogrenci(id, seans_id, kademe, sinif, ad_soyad, tc, telefon, seans_disi)
@@ -219,7 +229,6 @@ def sqliteden_pge_aktar(pg_conn):
                 (r["id"], r["seans_id"], r["kademe"], r["sinif"], r["ad_soyad"], r["tc"], r["telefon"], r["seans_disi"])
             )
 
-        # PostgreSQL ID sayaçlarını güncelle (yeni kayıtlarda çakışma olmasın)
         for tablo in ("seans", "seans_disi", "derslik", "ogrenci"):
             cur.execute(f"SELECT setval(pg_get_serial_sequence('{tablo}', 'id'), COALESCE((SELECT MAX(id) FROM {tablo}), 1), true)")
 
@@ -325,7 +334,30 @@ def seans_kaydet(d, sid, v):
 # ------------------------------------------------------------------ sayfa
 @app.get("/")
 def anasayfa():
-    return render_template("index.html")
+    return render_template("index.html", admin=bool(session.get("admin")))
+
+
+# ------------------------------------------------------------------ API: yönetici girişi
+@app.get("/api/admin/durum")
+def api_admin_durum():
+    return jsonify(admin=bool(session.get("admin")), kullanici=ADMIN_KULLANICI if session.get("admin") else None)
+
+
+@app.post("/api/admin/giris")
+def api_admin_giris():
+    v = request.get_json(force=True) or {}
+    kullanici = (v.get("kullanici") or "").strip()
+    sifre = v.get("sifre") or ""
+    if kullanici == ADMIN_KULLANICI and sifre == ADMIN_SIFRE:
+        session["admin"] = True
+        return jsonify(ok=True, admin=True, kullanici=ADMIN_KULLANICI)
+    return jsonify(hata="Kullanıcı adı veya şifre hatalı."), 401
+
+
+@app.post("/api/admin/cikis")
+def api_admin_cikis():
+    session.pop("admin", None)
+    return jsonify(ok=True, admin=False)
 
 
 # ------------------------------------------------------------------ API: seans
@@ -353,6 +385,7 @@ def api_karsilastirma():
 
 
 @app.post("/api/seanslar")
+@admin_gerekli
 def api_seans_ekle():
     v = request.get_json(force=True)
     saat = (v.get("saat") or "").strip()
@@ -369,6 +402,7 @@ def api_seans_ekle():
 
 
 @app.put("/api/seanslar/<int:sid>")
+@admin_gerekli
 def api_seans_guncelle(sid):
     d = db()
     if not d.execute("SELECT 1 FROM seans WHERE id=?", (sid,)).fetchone():
@@ -379,6 +413,7 @@ def api_seans_guncelle(sid):
 
 
 @app.delete("/api/seanslar/<int:sid>")
+@admin_gerekli
 def api_seans_sil(sid):
     d = db()
     d.execute("DELETE FROM seans WHERE id=?", (sid,))
@@ -428,6 +463,7 @@ def api_ogrenciler(sid):
 
 
 @app.post("/api/seanslar/<int:sid>/ogrenciler")
+@admin_gerekli
 def api_ogrenci_ekle(sid):
     """İki biçim: {satirlar:[{kademe,sinif,ad_soyad,tc,telefon,seans_disi}]} (hücre girişi)
     ya da {kademe, seans_disi, metin} (toplu yapıştırma)."""
@@ -457,6 +493,7 @@ def api_ogrenci_ekle(sid):
 
 
 @app.put("/api/ogrenciler/<int:oid>")
+@admin_gerekli
 def api_ogrenci_guncelle(oid):
     v = request.get_json(force=True)
     kademe = sayi(v.get("kademe"))
@@ -472,6 +509,7 @@ def api_ogrenci_guncelle(oid):
 
 
 @app.delete("/api/ogrenciler/<int:oid>")
+@admin_gerekli
 def api_ogrenci_sil(oid):
     d = db()
     d.execute("DELETE FROM ogrenci WHERE id=?", (oid,))
@@ -480,6 +518,7 @@ def api_ogrenci_sil(oid):
 
 
 @app.delete("/api/seanslar/<int:sid>/ogrenciler")
+@admin_gerekli
 def api_ogrenci_temizle(sid):
     d = db()
     sql, a = "DELETE FROM ogrenci WHERE seans_id=?", [sid]
@@ -529,6 +568,7 @@ def api_export(sid):
 
 # ------------------------------------------------------------------ API: seçili yılın verisini sıfırla
 @app.post("/api/sifirla")
+@admin_gerekli
 def api_sifirla():
     yil = yil_al((request.get_json(force=True) or {}).get("yil"))
     if not yil:
