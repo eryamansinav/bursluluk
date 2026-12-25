@@ -39,8 +39,9 @@ def _maskele(deger):
 
 
 PANEL = """
-<div id="yk" style="position:fixed;top:10px;right:10px;z-index:99999;font:14px sans-serif;color:#111;text-align:right">
-  <button type="button" id="yk-dugme" style="padding:8px 14px;border:0;border-radius:6px;background:#1f4e9a;color:#fff;cursor:pointer">Yönetici Girişi</button>
+<style>@media print { #yk, #yk-dugme { display:none !important } }</style>
+<div id="yk" style="position:fixed;bottom:12px;right:12px;z-index:99999;font:14px sans-serif;color:#111;text-align:right">
+  <button type="button" id="yk-dugme" style="padding:8px 14px;white-space:nowrap;border:0;border-radius:6px;background:#1f4e9a;color:#fff;cursor:pointer">Yönetici Girişi</button>
   <form id="yk-form" hidden style="margin-top:6px;padding:12px;width:220px;background:#fff;border:1px solid #ccc;border-radius:8px;box-shadow:0 4px 16px #0003;text-align:left">
     <input id="yk-ad" placeholder="Kullanıcı adı" autocomplete="username" required style="box-sizing:border-box;width:100%;margin-bottom:6px;padding:7px">
     <input id="yk-sifre" type="password" placeholder="Şifre" autocomplete="current-password" required style="box-sizing:border-box;width:100%;margin-bottom:6px;padding:7px">
@@ -53,11 +54,49 @@ PANEL = """
   var yonetici = __DURUM__;
   var el = function (id) { return document.getElementById(id); };
   var asilFetch = window.fetch.bind(window);
-  if (yonetici) el("yk-dugme").textContent = "Yönetici · Çıkış";
+  var dugme = el("yk-dugme");
+  if (yonetici) dugme.textContent = "Yönetici · Çıkış";
 
-  el("yk-dugme").onclick = function () {
+  // Butonu üst menüde, "Veri Girişi" ile aynı sıranın sonuna yerleştir.
+  // Menü bulunamazsa buton sağ alt köşede kalır.
+  function yerlestir() {
+    var ogeler = document.querySelectorAll("a, button");
+    for (var i = 0; i < ogeler.length; i++) {
+      if (/Veri Girişi$/.test(ogeler[i].textContent.trim())) {
+        var oge = ogeler[i];
+        if (oge.parentNode.tagName === "LI") oge = oge.parentNode.parentNode.lastElementChild;
+        if (dugme.parentNode !== oge.parentNode) {
+          dugme.style.marginLeft = "8px";
+          dugme.style.alignSelf = "center";
+          oge.parentNode.appendChild(dugme);
+        }
+        return;
+      }
+    }
+  }
+  yerlestir();
+  new MutationObserver(function () {
+    if (!dugme.isConnected || dugme.parentNode === el("yk")) {
+      if (!dugme.isConnected) el("yk").prepend(dugme);
+      yerlestir();
+    }
+  }).observe(document.body, {childList: true, subtree: true});
+
+  // Giriş kutusunu butonun hemen altında aç
+  function panelAc() {
+    var f = el("yk-form"), r = dugme.getBoundingClientRect(), kutu = el("yk").style;
+    if (dugme.parentNode !== el("yk")) {
+      kutu.bottom = "auto";
+      kutu.top = r.bottom + "px";
+      kutu.right = Math.max(8, document.documentElement.clientWidth - r.right) + "px";
+    }
+    f.hidden = false;
+  }
+
+  dugme.onclick = function () {
     if (yonetici) asilFetch("/api/cikis", {method: "POST"}).then(function () { location.reload(); });
-    else el("yk-form").hidden = !el("yk-form").hidden;
+    else if (el("yk-form").hidden) panelAc();
+    else el("yk-form").hidden = true;
   };
   el("yk-form").onsubmit = function (e) {
     e.preventDefault();
@@ -75,7 +114,7 @@ PANEL = """
   window.fetch = function () {
     return asilFetch.apply(null, arguments).then(function (r) {
       if (r.status === 401 || r.status === 403) {
-        el("yk-form").hidden = false;
+        panelAc();
         el("yk-mesaj").textContent = "Bu işlem için yönetici girişi gerekli";
       }
       return r;
