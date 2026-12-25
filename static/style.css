@@ -97,3 +97,11 @@ tr.toplam td{background:#f1f4fb;font-weight:700}
 #girisForm{position:absolute;top:calc(100% + 8px);right:0;width:240px;display:flex;flex-direction:column;gap:8px;padding:14px;background:#fff;border:1px solid var(--cizgi);border-radius:12px;box-shadow:0 8px 24px #0002}
 #girisForm[hidden]{display:none}
 #girisMesaj{color:var(--kirmizi);font-size:13px}
+
+/* sınıf başına öğrenci sayısı */
+.sinif-satir{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.sinif-satir>b{min-width:64px}
+.sinif-satir label{display:flex;gap:5px;align-items:center;font-size:13px}
+.sinif-satir input.sayi{width:64px}
+.ipuclu{position:relative;cursor:pointer}
+.ipuclu:hover::after,.ipuclu:focus::after{content:attr(data-ipucu);position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);white-space:nowrap;background:#1d2433;color:#fff;padding:5px 10px;border-radius:7px;font-size:13px;font-weight:600;z-index:10}

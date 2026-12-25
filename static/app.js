@@ -290,9 +290,11 @@ function kartIcerik(kart, s) {
           <table>
             <tr><th class="sol">Kademe</th><th>Açılan sınıflar</th><th>Açılmayan sınıflar</th></tr>
             ${dersler.map(d => `<tr data-dad="${d.kademe}"><td class="sol"><b>${kd(d.kademe)}</b></td>
-              <td><input style="width:100%" data-ad-alan="acilan_adlar" placeholder="4A, 4B, 4C" value="${esc(d.acilan_adlar)}"></td>
+              <td><input style="width:100%" data-ad-alan="acilan_adlar" placeholder="4A, 4B, 4C" value="${esc(sinifAdlari(d.acilan_adlar))}"></td>
               <td><input style="width:100%" data-ad-alan="kapali_adlar" placeholder="4D" value="${esc(d.kapali_adlar)}"></td></tr>`).join("")}
           </table>
+          <h3>Sınıf başına öğrenci sayısı</h3>
+          <div data-sinif-sayilari></div>
         </details>
       </div>
     </div>`;
@@ -363,7 +365,37 @@ function baglaKart(kart, s) {
   });
   kart.querySelectorAll("tr[data-dad]").forEach(tr => {
     const d = dersBul(s, +tr.dataset.dad);
-    tr.querySelectorAll("input[data-ad-alan]").forEach(inp => inp.oninput = () => { d[inp.dataset.adAlan] = inp.value; kaydetPlanla(s.id); });
+    const bilinen = new Map(sinifAyir(d.acilan_adlar).map(x => [x.ad, x.n]));   // ad düzeltilirken sayı kaybolmasın
+    tr.querySelectorAll("input[data-ad-alan]").forEach(inp => inp.oninput = () => {
+      if (inp.dataset.adAlan === "acilan_adlar") {
+        sinifAyir(d.acilan_adlar).forEach(x => bilinen.set(x.ad, x.n));
+        d.acilan_adlar = sinifBirlestir(sinifAyir(inp.value).map(x => ({ ad: x.ad, n: bilinen.get(x.ad) ?? null })));
+        sinifSayilariCiz(kart, s);
+      } else d[inp.dataset.adAlan] = inp.value;
+      kaydetPlanla(s.id);
+    });
+  });
+  sinifSayilariCiz(kart, s);
+}
+
+/* Açılan her sınıf için ayrı öğrenci sayısı hücresi */
+function sinifSayilariCiz(kart, s) {
+  const kap = $("[data-sinif-sayilari]", kart);
+  const dersler = s.kademeler.map(k => dersBul(s, k.kademe)).filter(d => d.acilan_adlar);
+  kap.innerHTML = dersler.map(d => `<div class="sinif-satir"><b>${kd(d.kademe)}</b>
+    ${sinifAyir(d.acilan_adlar).map((x, i) => `<label>${esc(x.ad)}
+      <input class="sayi" type="number" min="0" data-k="${d.kademe}" data-i="${i}" value="${x.n ?? ""}"></label>`).join("")}</div>`).join("")
+    || `<p class="alt">Önce yukarıya açılan sınıfların adlarını yazın.</p>`;
+  kap.querySelectorAll("input").forEach(inp => inp.oninput = () => {
+    const d = dersBul(s, +inp.dataset.k), liste = sinifAyir(d.acilan_adlar);
+    liste[+inp.dataset.i].n = inp.value === "" ? null : Math.max(0, Math.round(+inp.value) || 0);
+    d.acilan_adlar = sinifBirlestir(liste);
+    if (liste.every(x => x.n != null)) {      // hepsi girildiyse toplam kendiliğinden hesaplanır
+      d.ogrenci = toplam(liste, x => x.n);
+      $(`tr[data-dk="${d.kademe}"] [data-dk-alan="ogrenci"]`, kart).value = d.ogrenci;
+      ozetGuncelle(kart, s);
+    }
+    kaydetPlanla(s.id);
   });
 }
 
@@ -572,7 +604,17 @@ function cubukGrafik(canvasId, etiketler, katilim, basvuru) {
   });
 }
 
-const adListe = (metin, sinif) => String(metin || "").split(/[,;\s]+/).filter(Boolean).map(a => `<span class="dersl ${sinif}">${esc(a)}</span>`).join("");
+/* Sınıflar "4A:24, 4B:22" biçiminde saklanır (ad:öğrenci sayısı; sayı yoksa yalnızca ad). */
+const sinifAyir = metin => String(metin || "").split(/[,;\s]+/).filter(Boolean).map(p => {
+  const [ad, n] = p.split(":");
+  return { ad, n: n ? +n : null };
+});
+const sinifBirlestir = liste => liste.map(x => (x.n == null ? x.ad : `${x.ad}:${x.n}`)).join(", ");
+const sinifAdlari = metin => sinifAyir(metin).map(x => x.ad).join(", ");
+const adListe = (metin, sinif) => sinifAyir(metin).map(x =>
+  sinif === "acik" && x.n != null
+    ? `<span class="dersl ${sinif} ipuclu" tabindex="0" data-ipucu="${esc(x.ad)}: ${x.n} öğrenci">${esc(x.ad)}</span>`
+    : `<span class="dersl ${sinif}">${esc(x.ad)}</span>`).join("");
 
 function raporGoster() {
   const el = $("#gorunum");
