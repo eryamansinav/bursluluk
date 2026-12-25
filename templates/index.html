@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bursluluk Değerlendirme Raporu · Sınav Koleji Eryaman</title>
 <link rel="icon" href="/static/logo.png">
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=2">
 <script src="/static/chart.umd.js"></script>
 </head>
 <body>
@@ -18,13 +18,23 @@
     <select id="yilSec" title="Eğitim öğretim yılı"></select>
     <nav>
       <a href="#/ana" data-nav="ana">🏠 Ana Sayfa</a>
-      <a href="#/giris" data-nav="giris">Veri Girişi</a>
+      <a href="#/giris" data-nav="giris">{{ "Veri Girişi" if yonetici else "Verileri Gör" }}</a>
       <a href="#/rapor" data-nav="rapor" class="rapor-btn">Rapor Oluştur ▸</a>
+      <button type="button" id="girisDugme">{{ "Yönetici · Çıkış" if yonetici else "Yönetici Girişi" }}</button>
     </nav>
+    {% if not yonetici %}
+    <form id="girisForm" hidden>
+      <input id="girisAd" placeholder="Kullanıcı adı" autocomplete="username" required>
+      <input id="girisSifre" type="password" placeholder="Şifre" autocomplete="current-password" required>
+      <button class="ana">Giriş yap</button>
+      <div id="girisMesaj"></div>
+    </form>
+    {% endif %}
   </div>
 </header>
 <main id="gorunum"></main>
 <div id="toast"></div>
-<script src="/static/app.js"></script>
+<script>window.YONETICI = {{ "true" if yonetici else "false" }};</script>
+<script src="/static/app.js?v=2"></script>
 </body>
 </html>

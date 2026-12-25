@@ -90,3 +90,10 @@ tr.toplam td{background:#f1f4fb;font-weight:700}
 #toast.goster{opacity:1}
 .yazdir-gizle{}
 @media print{.ust,.yazdir-gizle{display:none!important} body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact} .kart{break-inside:avoid} body::after{opacity:.08}}
+
+/* yönetici girişi */
+.ust-sag{position:relative}
+#girisDugme{margin-left:10px}
+#girisForm{position:absolute;top:calc(100% + 8px);right:0;width:240px;display:flex;flex-direction:column;gap:8px;padding:14px;background:#fff;border:1px solid var(--cizgi);border-radius:12px;box-shadow:0 8px 24px #0002}
+#girisForm[hidden]{display:none}
+#girisMesaj{color:var(--kirmizi);font-size:13px}

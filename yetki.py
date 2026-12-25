@@ -38,93 +38,6 @@ def _maskele(deger):
     return deger[:3] + "*" * (len(deger) - 3) if len(deger) > 3 else "*" * len(deger)
 
 
-PANEL = """
-<style>@media print { #yk, #yk-dugme { display:none !important } }</style>
-<div id="yk" style="position:fixed;bottom:12px;right:12px;z-index:99999;font:14px sans-serif;color:#111;text-align:right">
-  <button type="button" id="yk-dugme" style="padding:8px 14px;white-space:nowrap;border:0;border-radius:6px;background:#1f4e9a;color:#fff;cursor:pointer">Yönetici Girişi</button>
-  <form id="yk-form" hidden style="margin-top:6px;padding:12px;width:220px;background:#fff;border:1px solid #ccc;border-radius:8px;box-shadow:0 4px 16px #0003;text-align:left">
-    <input id="yk-ad" placeholder="Kullanıcı adı" autocomplete="username" required style="box-sizing:border-box;width:100%;margin-bottom:6px;padding:7px">
-    <input id="yk-sifre" type="password" placeholder="Şifre" autocomplete="current-password" required style="box-sizing:border-box;width:100%;margin-bottom:6px;padding:7px">
-    <button style="width:100%;padding:8px;cursor:pointer">Giriş yap</button>
-    <div id="yk-mesaj" style="margin-top:6px;color:#b00020"></div>
-  </form>
-</div>
-<script>
-(function () {
-  var yonetici = __DURUM__;
-  var el = function (id) { return document.getElementById(id); };
-  var asilFetch = window.fetch.bind(window);
-  var dugme = el("yk-dugme");
-  if (yonetici) dugme.textContent = "Yönetici · Çıkış";
-
-  // Butonu üst menüde, "Veri Girişi" ile aynı sıranın sonuna yerleştir.
-  // Menü bulunamazsa buton sağ alt köşede kalır.
-  function yerlestir() {
-    var ogeler = document.querySelectorAll("a, button");
-    for (var i = 0; i < ogeler.length; i++) {
-      if (/Veri Girişi$/.test(ogeler[i].textContent.trim())) {
-        var oge = ogeler[i];
-        if (oge.parentNode.tagName === "LI") oge = oge.parentNode.parentNode.lastElementChild;
-        if (dugme.parentNode !== oge.parentNode) {
-          dugme.style.marginLeft = "8px";
-          dugme.style.alignSelf = "center";
-          oge.parentNode.appendChild(dugme);
-        }
-        return;
-      }
-    }
-  }
-  yerlestir();
-  new MutationObserver(function () {
-    if (!dugme.isConnected || dugme.parentNode === el("yk")) {
-      if (!dugme.isConnected) el("yk").prepend(dugme);
-      yerlestir();
-    }
-  }).observe(document.body, {childList: true, subtree: true});
-
-  // Giriş kutusunu butonun hemen altında aç
-  function panelAc() {
-    var f = el("yk-form"), r = dugme.getBoundingClientRect(), kutu = el("yk").style;
-    if (dugme.parentNode !== el("yk")) {
-      kutu.bottom = "auto";
-      kutu.top = r.bottom + "px";
-      kutu.right = Math.max(8, document.documentElement.clientWidth - r.right) + "px";
-    }
-    f.hidden = false;
-  }
-
-  dugme.onclick = function () {
-    if (yonetici) asilFetch("/api/cikis", {method: "POST"}).then(function () { location.reload(); });
-    else if (el("yk-form").hidden) panelAc();
-    else el("yk-form").hidden = true;
-  };
-  el("yk-form").onsubmit = function (e) {
-    e.preventDefault();
-    asilFetch("/api/giris", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({kullanici: el("yk-ad").value, sifre: el("yk-sifre").value})
-    }).then(function (r) {
-      if (r.ok) location.reload();
-      else el("yk-mesaj").textContent = "Kullanıcı adı veya şifre hatalı";
-    }).catch(function () { el("yk-mesaj").textContent = "Sunucuya ulaşılamadı"; });
-  };
-
-  // Yetkisiz bir işlem denenirse giriş panelini aç
-  window.fetch = function () {
-    return asilFetch.apply(null, arguments).then(function (r) {
-      if (r.status === 401 || r.status === 403) {
-        panelAc();
-        el("yk-mesaj").textContent = "Bu işlem için yönetici girişi gerekli";
-      }
-      return r;
-    });
-  };
-})();
-</script>
-"""
-
-
 def kur(app, db):
     # Oturum anahtarı bir kez rastgele üretilip veritabanında saklanır.
     with app.app_context():
@@ -140,6 +53,9 @@ def kur(app, db):
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=bool(os.environ.get("RENDER")),
     )
+
+    # index.html içinde {{ yonetici }} kullanılabilsin
+    app.context_processor(lambda: {"yonetici": _yonetici()})
 
     @app.post("/api/giris")
     def api_giris():
@@ -187,10 +103,6 @@ def kur(app, db):
                     r["telefon"] = _maskele(r.get("telefon"))
                 yanit.set_data(app.json.dumps(liste))
             yanit.headers["Cache-Control"] = "no-store"
-        elif request.endpoint == "anasayfa" and yanit.status_code == 200:
-            html = yanit.get_data(as_text=True)
-            panel = PANEL.replace("__DURUM__", "true" if _yonetici() else "false")
-            bas, etiket, son = html.rpartition("</body>")
-            yanit.set_data(bas + panel + etiket + son if etiket else html + panel)
+        elif request.endpoint == "anasayfa":
             yanit.headers["Cache-Control"] = "no-store"
         return yanit

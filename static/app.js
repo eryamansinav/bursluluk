@@ -1,6 +1,7 @@
 /* Bursluluk Değerlendirme Raporu – tarayıcı tarafı (bağımlılık: Chart.js) */
 "use strict";
 
+const YONETICI = window.YONETICI === true;
 const KADEMELER = [4, 5, 6, 7, 8, 9, 10, 11];
 const YILLAR = (() => { const a = []; for (let y = 2023; y <= 2033; y++) a.push(`${y}-${y + 1}`); return a; })();
 const kd = k => `${k}.SINIF`;
@@ -25,6 +26,7 @@ async function api(url, method = "GET", body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && YONETICI) location.reload();   // oturum süresi dolmuş
   if (!r.ok) throw new Error(j.hata || "İşlem başarısız");
   return j;
 }
@@ -88,12 +90,12 @@ async function anaGoster() {
   } else if (yil) ozet = `<p class="alt" style="margin:10px 0 0">Bu yıl için henüz veri girilmedi.</p>`;
   el.innerHTML = `
     <h1>Ana Sayfa</h1>
-    <p class="alt">Önce eğitim öğretim yılını seçin; veri girişi ve rapor seçilen yıla göre çalışır.</p>
+    <p class="alt">Önce eğitim öğretim yılını seçin; veriler ve rapor seçilen yıla göre gösterilir.</p>
     <div class="kart yil-kart">
       <h2>📅 İlk olarak yılı seçiniz</h2>
       <div class="satir">
         <select id="yilAna" class="buyuk">${yilSecenek(yil)}</select>
-        ${yil ? `<a class="btn ana" href="#/giris">✏️ Veri girişi</a><a class="btn" href="#/rapor">📈 Rapor oluştur</a>` : ""}
+        ${yil ? `<a class="btn ana" href="#/giris">${YONETICI ? "✏️ Veri girişi" : "👁 Verileri gör"}</a><a class="btn" href="#/rapor">📈 Rapor oluştur</a>` : ""}
       </div>
       ${ozet}
     </div>
@@ -107,7 +109,7 @@ async function anaGoster() {
 function karsilastirmaCiz(veri) {
   const kap = $("#karsilastirma");
   const yillar = veri.filter(y => y.basvuru > 0 || y.katilim > 0);
-  if (!yillar.length) { kap.innerHTML = `<div class="kart bos">Karşılaştırma için henüz veri yok. Bir yıl seçip veri girişi yapın.</div>`; return; }
+  if (!yillar.length) { kap.innerHTML = `<div class="kart bos">Karşılaştırma için henüz veri yok.</div>`; return; }
   if (yillar.length < 2) kap.innerHTML = `<p class="alt">Şu an yalnızca <b>${yillar[0].yil}</b> yılına ait veri var. İkinci bir yılın verisi girildiğinde karşılaştırma otomatik oluşur.</p>`;
   else kap.innerHTML = "";
 
@@ -505,6 +507,40 @@ async function seansDetayGoster(id) {
   ciz();
 }
 
+/* ============================================================ ZİYARETÇİ: salt okunur */
+function verileriGoster() {
+  const tablo = (basliklar, satirlar) => `<table><tr>${basliklar.map(b => `<th>${b}</th>`).join("")}</tr>${satirlar}</table>`;
+  const kartlar = seanslar.map(s => {
+    const b = toplam(s.kademeler, k => k.basvuru), t = toplam(s.kademeler, k => k.katilim);
+    const kademe = tablo(["Kademe", "Başvuru", "Katılım", "Katılmayan", "Oran"],
+      s.kademeler.map(k => `<tr><td><b>${kd(k.kademe)}</b></td><td>${k.basvuru}</td><td>${k.katilim}</td><td>${Math.max(0, k.basvuru - k.katilim)}</td><td>%${yuzde(k.katilim, k.basvuru)}</td></tr>`).join("") +
+      `<tr class="toplam"><td>TOPLAM</td><td>${b}</td><td>${t}</td><td>${Math.max(0, b - t)}</td><td>%${yuzde(t, b)}</td></tr>`);
+    const disi = s.seans_disi.length ? `<h3>Seans dışı öğrenciler</h3>` + tablo(["Kademe", "Sayı"],
+      s.seans_disi.map(x => `<tr><td>${kd(x.kademe)}</td><td>${x.sayi}</td></tr>`).join("")) : "";
+    const derslik = s.derslikler.length ? tablo(["Kademe", "Açılan sınıf", "Açılmayan sınıf", "Öğrenci", "Sınıflar"],
+      s.derslikler.map(d => `<tr><td><b>${kd(d.kademe)}</b></td><td>${d.acilan}</td><td>${d.acilmayan}</td><td>${d.ogrenci}</td>
+        <td class="sol">${adListe(d.acilan_adlar, "acik")}${adListe(d.kapali_adlar, "kapali")}</td></tr>`).join("")) : `<p class="alt">Derslik girilmedi.</p>`;
+    return `<div class="kart"><div class="seans-baslik"><span class="saat">🕘 ${esc(s.saat)} SEANSI</span>
+        <a class="btn" href="#/seans/${s.id}">👥 Öğrenci listesi (${s.ogrenci_sayisi + s.disi_ogrenci_sayisi})</a></div>
+      <div class="izgara g2"><div><h3>Başvuru ve katılım</h3>${kademe}${disi}</div><div><h3>Derslik durumu</h3>${derslik}</div></div></div>`;
+  }).join("");
+  $("#gorunum").innerHTML = `<h1>Veriler · ${esc(yilAd(yil))}</h1>
+    <p class="alt">Bu ekran yalnızca görüntüleme içindir.</p>
+    ${kartlar || `<div class="kart bos">Bu yıl için henüz veri girilmedi.</div>`}`;
+}
+
+async function ogrencileriGoster(id) {
+  const s = seansBul(id);
+  if (!s) { $("#gorunum").innerHTML = `<div class="kart bos">Seans bulunamadı. <a href="#/giris">Geri dön</a></div>`; return; }
+  const liste = await api(`/api/seanslar/${id}/ogrenciler`);
+  $("#gorunum").innerHTML = `<p><a href="#/giris">← Verilere dön</a></p>
+    <h1>🕘 ${esc(s.saat)} SEANSI · Öğrenci listesi</h1>
+    <div class="kart" style="overflow:auto">${liste.length ? `<table>
+      <tr><th>#</th><th>Kademe</th><th>Sınıf</th><th class="sol">Ad Soyad</th><th>TC Kimlik No</th><th>Telefon</th><th>Seans dışı</th></tr>
+      ${liste.map((o, i) => `<tr><td>${i + 1}</td><td>${kd(o.kademe)}</td><td>${esc(o.sinif)}</td><td class="sol">${esc(o.ad_soyad)}</td>
+        <td>${esc(o.tc)}</td><td>${esc(o.telefon)}</td><td>${o.seans_disi ? "Evet" : ""}</td></tr>`).join("")}</table>` : "Bu seans için öğrenci listesi yok."}</div>`;
+}
+
 /* ============================================================ 3) RAPOR */
 function hesapla() {
   const ses = seanslar.map(s => {
@@ -540,7 +576,7 @@ const adListe = (metin, sinif) => String(metin || "").split(/[,;\s]+/).filter(Bo
 
 function raporGoster() {
   const el = $("#gorunum");
-  if (!seanslar.length) { el.innerHTML = `<div class="kart bos">${esc(yilAd(yil))} için rapor oluşturulacak veri yok. Önce <a href="#/giris">veri girişi</a> yapın.</div>`; return; }
+  if (!seanslar.length) { el.innerHTML = `<div class="kart bos">${esc(yilAd(yil))} için rapor oluşturulacak veri yok. </div>`; return; }
   const H = hesapla();
   const kalan = Math.max(0, H.B - H.T);
 
@@ -567,7 +603,7 @@ function raporGoster() {
     </div>
     <div class="satir yazdir-gizle" style="justify-content:space-between">
       <p class="alt" style="margin:0">${seanslar.length} seans · ${H.kademe.length} kademe</p>
-      <div class="satir"><a class="btn" href="#/giris">← Veri girişi</a><button class="ana" onclick="window.print()">🖨 Yazdır / PDF</button></div>
+      <div class="satir"><a class="btn" href="#/giris">${YONETICI ? "← Veri girişi" : "← Verileri gör"}</a><button class="ana" onclick="window.print()">🖨 Yazdır / PDF</button></div>
     </div>
 
     <div class="ozet" style="margin-top:14px">
@@ -643,12 +679,25 @@ async function yonlendir() {
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("aktif", h.startsWith("#/" + a.dataset.nav)));
   $("#yilSec").innerHTML = yilSecenek(yil);
   try { await yukle(); } catch (e) { toast(e.message); }
-  if (h.startsWith("#/giris")) { if (yilKontrol()) girisGoster(); }
+  if (h.startsWith("#/giris")) { if (yilKontrol()) (YONETICI ? girisGoster : verileriGoster)(); }
   else if (h.startsWith("#/rapor")) { if (yilKontrol()) raporGoster(); }
-  else if (h.startsWith("#/seans/")) { if (yilKontrol()) seansDetayGoster(+h.split("/")[2]); }
+  else if (h.startsWith("#/seans/")) { if (yilKontrol()) (YONETICI ? seansDetayGoster : ogrencileriGoster)(+h.split("/")[2]); }
   else await anaGoster();
   window.scrollTo(0, 0);
 }
+/* ------------------------------------------------------------ yönetici girişi / çıkışı */
+$("#girisDugme").onclick = async () => {
+  if (!YONETICI) { $("#girisForm").hidden = !$("#girisForm").hidden; return; }
+  await api("/api/cikis", "POST"); location.reload();
+};
+if (!YONETICI) $("#girisForm").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api("/api/giris", "POST", { kullanici: $("#girisAd").value, sifre: $("#girisSifre").value });
+    location.reload();
+  } catch (er) { $("#girisMesaj").textContent = er.message; }
+};
+
 $("#yilSec").onchange = e => yilDegistir(e.target.value);
 window.addEventListener("hashchange", yonlendir);
 yonlendir();
